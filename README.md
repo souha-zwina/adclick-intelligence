@@ -96,12 +96,14 @@ HDFS : /data/impressions (Parquet, réplication 2)  ──►  Spark SQL (batch/
 | Format d'archivage | **Parquet** (colonnes typées : `label` int, `I1..I13` int, `C1..C26` string, `event_id` long, `event_time` timestamp) + métadonnées Kafka (`kafka_partition`, `kafka_offset`, `kafka_timestamp`) |
 | Réplication HDFS | **2** (`HDFS_CONF_dfs_replication` dans `infra/hadoop/hadoop.env`, et `spark.hadoop.dfs.replication=2` côté clients Spark) |
 | Volumes persistants | `namenode-data`, `datanode1-data`, `datanode2-data` (un volume par DataNode) et `kafka-data` |
-| Cluster Spark | 1 master + 2 workers (2 cœurs et 1 Go chacun, soit 4 cœurs ; `archiver` n'en garde qu'1, les 3 autres restent disponibles pour les jobs batch, ML et streaming). Tous les jobs sont soumis avec `spark-submit --master spark://spark-master:7077` (script `infra/spark/submit.sh`) |
+| Cluster Spark | 1 master + 2 workers (2 cœurs et 1 Go chacun, soit 4 cœurs ; `archiver` n'en garde qu'1, les 3 autres restent disponibles pour les jobs batch, le ML et le streaming). Tous les jobs sont soumis avec `spark-submit --master spark://spark-master:7077` (script `infra/spark/submit.sh`) |
 | Micro-lots | un lot toutes les 30 s, 100 000 messages maximum par lot (`--trigger-seconds`, `--max-offsets`) |
 | Reprise | `checkpointLocation` dans HDFS : le job relancé reprend aux offsets Kafka mémorisés |
 | Garantie | Écriture **exactement une fois** vers HDFS : source Kafka rejouable + checkpoint + journal des fichiers du sink Parquet de Spark. Un doublon n'apparaît que si le producteur renvoie les mêmes lignes ; il se détecte avec `event_id` (`rows` ≠ `distinct_events` dans `summary`) |
 
-Indicateurs batch calculés par `batch/indicators.py` : `summary` (volume, doublons, clics, taux de clic), `by_partition`, `missing` (taux de valeurs manquantes par colonne), `numeric_stats` (moyenne, min, max des `I*`), `ctr_by_c1` (taux de clic par valeur de `C1`).
+Indicateurs batch calculés par `batch/indicators.py` : `summary` (volume, doublons, clics, taux de clic), `by_partition`, `missing` (taux de valeurs manquantes par colonne), `numeric_stats` (moyenne, min, max des `I*`), `ctr_by_c1` (taux de clic par valeur de `C1`) et `ctr_by_i1_range` (taux de clic par tranche de `I1`, requête **Spark SQL** sur la vue `impressions`).
+
+Un récapitulatif de conformité à la fiche et les résultats obtenus figurent dans [`docs/livrable3-stockage.md`](docs/livrable3-stockage.md).
 
 ### Concepts HDFS et Spark utilisés
 
@@ -135,7 +137,7 @@ Les valeurs manquantes sont envoyées à `null`. Les champs `I*` et `label` sont
 ## 5. Prérequis
 
 - Docker Desktop (ou Docker Engine) avec Docker Compose v2. Sous Windows, Docker Desktop avec WSL2.
-- Ressources : **au moins 8 Go de RAM alloués à Docker** (Docker Desktop → Settings → Resources) pour Kafka + HDFS + Spark ; environ **8 Go de disque** pour les images (Hadoop, Spark, Kafka) et les volumes.
+- Ressources : **8 Go de RAM au minimum sur la machine** (testé sur 8 Go) et environ **8 Go de disque** pour les images (Hadoop, Spark, Kafka) et les volumes. Sous Windows, limiter Docker à 5 Go dans le fichier `%USERPROFILE%\.wslconfig` (lignes `[wsl2]`, `memory=5GB`, `swap=2GB`), puis `wsl --shutdown` et relancer Docker Desktop. Avec 16 Go ou plus, aucun réglage particulier n'est nécessaire.
 - Accès Internet au premier lancement (téléchargement des images et du connecteur Kafka de Spark).
 - Ports libres sur la machine : 29092 (Kafka), 9870 (NameNode), 9864 et 9865 (DataNodes), 8080 (Spark master), 8081 et 8082 (workers), 4040 (job d'archivage).
 - Python 3.11 (ou `py` sous Windows) pour générer le faux échantillon.
@@ -241,6 +243,8 @@ docker compose start archiver
 - Si `hdfs-init` affiche longtemps « attente des 2 DataNodes... », consulter `docker compose logs datanode1 datanode2`.
 - Relancer le producteur sur les mêmes lignes crée des **doublons** dans l'archive (mêmes `event_id`) : `rows` devient supérieur à `distinct_events` dans `summary`.
 - Si un port est déjà utilisé (par exemple 8080), modifier le mapping de ports dans `docker-compose.yml` (ex. `"8088:8080"`).
+- **Machine à 8 Go de RAM** : ne démarrer que les services utiles à l'étape en cours (Kafka et `archiver` ne sont pas nécessaires pour relire l'historique), arrêter `archiver` pendant les jobs batch (`docker compose stop archiver`) et réduire la mémoire du job avec `docker compose run --rm spark-job --driver-memory 512m /app/batch/indicators.py`.
+- Si Docker répond `500 Internal Server Error` : le moteur a manqué de mémoire. Quitter Docker Desktop, `wsl --shutdown`, relancer Docker Desktop (ne jamais utiliser « Clean / Purge data », qui efface HDFS et Kafka).
 - Les images Hadoop utilisées (`bde2020`) sont anciennes (Hadoop 3.2.1) mais très répandues ; elles sont compatibles avec le client Hadoop de Spark 3.5.
 
 Options du producteur : `--rate` (messages/s, 0 = vitesse max), `--start` / `--end` (plage de lignes), `--topic`, `--dry-run` (affiche le JSON sans Kafka).
@@ -279,7 +283,7 @@ docker compose down -v     # remise à zéro COMPLÈTE : supprime aussi Kafka, H
 ingestion/   producer.py, check_topic.py, Dockerfile        streaming/  kafka_to_hdfs.py (archivage Kafka -> HDFS)
 batch/       indicators.py (analyse de l'historique)         infra/      hadoop/hadoop.env, spark/Dockerfile, spark/submit.sh
 scripts/     échantillon (fictif ou réel)                    tests/      test_storage_logic.py (Spark local)
-data/        non versionné                                   docs/       rapport, contributions, captures
+data/        non versionné                                   docs/       livrable3-stockage.md (conformité, résultats)
 docker-compose.yml   .env.example   .gitattributes   README.md
 ```
 

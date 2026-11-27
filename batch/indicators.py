@@ -7,6 +7,7 @@ Indicateurs produits :
   missing         : taux de valeurs manquantes par colonne I* et C*
   numeric_stats   : moyenne, min, max de chaque variable numérique I*
   ctr_by_c1       : taux de clic par valeur de C1 (les plus fréquentes)
+  ctr_by_i1_range : taux de clic par tranche de I1, calculé en Spark SQL (requête SQL sur une vue)
 
 Les résultats sont affichés et sauvegardés en Parquet dans <HDFS_URL>/indicators/<nom>.
 Lancement (voir README) : docker compose run --rm spark-job /app/batch/indicators.py
@@ -33,8 +34,24 @@ def ctr_by(df, column, top=20, min_count=50):
     )
 
 
+CTR_BY_I1_SQL = """
+SELECT CASE WHEN I1 IS NULL THEN 'manquant'
+            WHEN I1 < 5    THEN '1) 0-4'
+            WHEN I1 < 20   THEN '2) 5-19'
+            WHEN I1 < 100  THEN '3) 20-99'
+            ELSE                '4) 100+' END        AS i1_range,
+       COUNT(*)                                       AS impressions,
+       SUM(label)                                     AS clicks,
+       SUM(label) / COUNT(*)                          AS ctr
+FROM impressions
+GROUP BY 1
+ORDER BY 1
+"""
+
+
 def compute_indicators(df):
     """Retourne un dictionnaire {nom: DataFrame} des indicateurs batch."""
+    df.createOrReplaceTempView("impressions")     # vue interrogeable en Spark SQL
     summary = df.agg(
         F.count("*").alias("rows"),
         F.countDistinct("event_id").alias("distinct_events"),
@@ -65,6 +82,7 @@ def compute_indicators(df):
         "missing": missing,
         "numeric_stats": numeric_stats,
         "ctr_by_c1": ctr_by(df, "C1"),
+        "ctr_by_i1_range": df.sparkSession.sql(CTR_BY_I1_SQL),
     }
 
 

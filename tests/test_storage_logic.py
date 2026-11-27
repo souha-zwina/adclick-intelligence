@@ -102,3 +102,9 @@ def test_parquet_roundtrip_and_indicators(spark):
 
         assert res["numeric_stats"].count() == 13
         assert res["ctr_by_c1"].count() > 0
+
+        # Spark SQL : les tranches couvrent toutes les lignes et les clics
+        ranges = res["ctr_by_i1_range"].collect()
+        assert sum(r["impressions"] for r in ranges) == n
+        assert sum(r["clicks"] for r in ranges) == s["clicks"]
+        assert all(0.0 <= r["ctr"] <= 1.0 for r in ranges)
