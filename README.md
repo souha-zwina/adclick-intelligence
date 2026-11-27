@@ -1,14 +1,17 @@
-# AdClick Intelligence – Couches d'ingestion et de stockage
+# AdClick Intelligence – Ingestion, stockage, apprentissage et inférence en streaming
 
 Projet « Pipeline Big Data de bout en bout » (modules Big Data Plateformes et Big Data Analytics) réalisé par **Souhaila ELMOUJIBI** et **Hajar AITLAKSSIR**.
 
 Objectif du projet : prédire le clic sur une publicité (classification binaire) à partir du dataset **Criteo Display Advertising Challenge**.
 
-> **Périmètre actuel : couche d'ingestion + couche de stockage.**
+> **Périmètre actuel : ingestion + stockage + apprentissage automatique + inférence en streaming.**
 > - **Ingestion** : un broker **Kafka** et un **producteur Python** qui rejoue un échantillon du dataset sous forme d'événements.
 > - **Stockage (voie froide)** : un cluster **HDFS** (1 NameNode, 2 DataNodes, réplication 2), un cluster **Spark** (1 master, 2 workers) et un job **Spark Structured Streaming** qui archive Kafka dans HDFS en **Parquet**, puis un job batch qui relit cet historique et calcule les premiers indicateurs.
 >
-> Restent à faire : entraînement Spark ML, inférence en streaming (voie chaude), base de restitution PostgreSQL et tableau de bord.
+> - **Apprentissage (voie froide)** : un job **Spark ML** (`batch/train_model.py`) relit l'historique Parquet, compare 3 techniques, règle la meilleure et sauvegarde un **modèle versionné** (pipeline complet) dans HDFS.
+> - **Inférence (voie chaude)** : un job **Spark Structured Streaming** (`streaming/predict_stream.py`) charge ce modèle au démarrage et prédit le clic sur les nouveaux événements Kafka ; les prédictions sont écrites dans HDFS avec le délai observé.
+>
+> Restent à faire : base de restitution PostgreSQL et tableau de bord (bonus).
 >
 > **Les démonstrations ont été faites sur des données FICTIVES** générées au format Criteo (`scripts/generate_fake_sample.py`). Le vrai dataset Criteo sera utilisé pour le ML, après validation du sujet et des données par l'enseignant. Les statistiques affichées avec les données fictives (nombre de clics, taux de clic...) ne sont donc pas des résultats.
 
@@ -58,7 +61,8 @@ Tous les traitements Spark (archivage, indicateurs, entraînement, inférence) s
 | Traitement | `spark-worker-1`, `spark-worker-2` | Exécution des jobs Spark | même image | **Implémenté** |
 | Stockage | `archiver` | Job Structured Streaming Kafka → HDFS (Parquet) | PySpark (`streaming/kafka_to_hdfs.py`) | **Implémenté** |
 | Stockage | `spark-job` | Jobs batch à la demande (indicateurs) | PySpark (`batch/indicators.py`) | **Implémenté** |
-| Traitement | jobs ML et inférence | Entraînement, voie chaude | PySpark | Prévu |
+| Traitement | `spark-job` (ML) | Entraînement : 3 techniques, réglage, modèle versionné dans HDFS | PySpark (`batch/train_model.py`) | **Implémenté** |
+| Traitement | `predictor` | Voie chaude : Kafka → modèle → prédictions dans HDFS (profil `inference`) | PySpark (`streaming/predict_stream.py`) | **Implémenté** |
 | Restitution | `postgres` | Prédictions et indicateurs batch | PostgreSQL 16 | Prévu |
 | Restitution | `dashboard` | Affichage avec actualisation automatique (bonus) | Streamlit | Prévu |
 
@@ -235,7 +239,66 @@ docker compose start archiver
 #    après ~1 minute : relancer l'étape 11 ; attendu : rows = distinct_events = 90000
 ```
 
-**Test unitaire local de la logique Spark** (sans Docker ni Kafka) : `pip install pyspark==3.5.6 pytest` puis `python -m pytest tests -q`.
+**Test unitaire local de la logique Spark** (sans Docker ni Kafka) : `pip install pyspark==3.5.6 numpy pytest` puis `python -m pytest tests -q`.
+
+### Apprentissage automatique : Spark ML (toutes plateformes)
+
+Prérequis : l'archive HDFS est constituée (`rows = distinct_events` à l'étape 11). Sur une machine à 8 Go de RAM, **arrêter `archiver`** pendant l'entraînement : il libère des cœurs et de la mémoire.
+
+```bash
+# 12. Reconstruire l'image Spark (une seule fois : elle contient numpy, requis par Spark ML)
+docker compose build spark-master
+docker compose up -d --force-recreate spark-master spark-worker-1 spark-worker-2
+
+# 13. Libérer le cluster, puis entraîner, comparer, régler et sauvegarder le modèle
+docker compose stop archiver
+docker compose run --rm spark-job --driver-memory 512m /app/batch/train_model.py
+
+# 14. Vérifier le modèle et les métriques dans HDFS
+docker compose exec namenode hdfs dfs -ls /models          # adclick_v<date> (conservée) et adclick_latest
+docker compose exec namenode hdfs dfs -ls /indicators      # model_comparison, model_tuning, model_final
+```
+
+Méthode appliquée par `batch/train_model.py` :
+
+| Étape | Choix | Raison |
+|---|---|---|
+| Découpage | **chronologique** par `event_id` : 60 % entraînement, 20 % validation, 20 % test | le modèle ne voit jamais le futur (pas de fuite de données) ; le test n'est utilisé qu'une fois |
+| Variables numériques `I1..I13` | `Imputer` (médiane), assemblage, `StandardScaler` | valeurs manquantes ≈ 15 % ; échelles très différentes |
+| Variables catégorielles `C1..C26` | `FeatureHasher` (1024 dimensions) | cardinalité très élevée ; pas de dictionnaire, valeurs inconnues acceptées, valeur manquante ignorée |
+| Transformations apprises | sur l'**entraînement seulement** | pas de fuite d'information du test vers le modèle |
+| Déséquilibre (≈ 25 % de clics) | poids de classe « balanced » (`weightCol`) | évite un modèle qui prédit toujours « pas de clic » |
+| 3 techniques comparées | régression logistique, forêt aléatoire, GBT | linéaire, bagging d'arbres, boosting d'arbres |
+| Choix de la technique | **AUC-PR** sur la validation | métrique adaptée aux classes déséquilibrées |
+| Réglage | grille de 2 à 4 combinaisons sur la meilleure technique, évaluée sur la validation | machine de développement limitée |
+| Évaluation finale | AUC-PR, AUC-ROC, précision, rappel, F1, matrice de confusion, comparée à la référence « jamais de clic » | l'exactitude seule serait trompeuse (≈ 75 % pour la référence) |
+| Sauvegarde **versionnée** | `PipelineModel` complet (variables + classifieur) dans `/models/adclick_v<date>` (conservé) et `/models/adclick_latest` (version courante) | traçabilité de chaque entraînement ; le modèle inclut les préparations nécessaires à l'inférence |
+
+Options : `--max-rows N` (limiter les lignes), `--hash-features N`, `--skip-tuning`.
+
+**Avec les données fictives, le modèle n'apprend rien** (AUC-ROC ≈ 0,5 et AUC-PR ≈ taux de clic) : leur étiquette est tirée au hasard, indépendamment des variables. C'est normal et cela valide le fonctionnement technique, pas la performance. Les résultats du projet seront ceux obtenus sur le vrai dataset Criteo.
+
+### Voie chaude : inférence en streaming (toutes plateformes)
+
+Prérequis : le modèle `/models/adclick_latest` existe (étape 14). `predict_stream.py` le charge **une seule fois au démarrage**, lit les **nouveaux** événements du topic Kafka (`startingOffsets=latest` au premier démarrage), applique le pipeline complet (variables + classifieur) et écrit les prédictions dans `/predictions` (Parquet) avec `latency_seconds`, le délai entre le message Kafka et la prédiction. Un checkpoint (`/checkpoints/predictor`) permet la reprise.
+
+```bash
+# 15. Démarrer la voie chaude (démarre aussi Kafka si besoin ; l'archivage peut rester arrêté)
+docker compose up -d predictor
+docker compose logs predictor            # attendre « Modèle chargé » puis « Prédiction démarrée » (Ctrl+C pour quitter les logs)
+
+# 16. Publier de NOUVEAUX événements (lignes 80000 à 80500 de data/sample.tsv), à 50 messages/s
+docker compose run --rm producer producer.py --rate 50 --start 80000 --end 80500
+
+# 17. Contrôler les prédictions (compter ~30 s) : nombre, matrice de confusion, délai observé
+docker compose run --rm spark-job --driver-memory 512m /app/batch/check_predictions.py
+#    summary : predictions = distinct_events = 500 ; latency : délai moyen, médian, 95e centile, maximum
+
+# 18. Arrêter la voie chaude
+docker compose stop predictor
+```
+
+Si le modèle n'existe pas, `predictor` s'arrête avec le message « Modèle introuvable » et la commande à lancer (étape 13). Interface web du job : http://localhost:4041.
 
 ### Pièges connus du stockage
 
@@ -280,9 +343,9 @@ docker compose down -v     # remise à zéro COMPLÈTE : supprime aussi Kafka, H
 ## 8. Structure du dépôt
 
 ```
-ingestion/   producer.py, check_topic.py, Dockerfile        streaming/  kafka_to_hdfs.py (archivage Kafka -> HDFS)
-batch/       indicators.py (analyse de l'historique)         infra/      hadoop/hadoop.env, spark/Dockerfile, spark/submit.sh
-scripts/     échantillon (fictif ou réel)                    tests/      test_storage_logic.py (Spark local)
+ingestion/   producer.py, check_topic.py, Dockerfile        streaming/  kafka_to_hdfs.py (archivage), predict_stream.py (voie chaude)
+batch/       indicators.py, train_model.py, check_predictions.py  infra/      hadoop/hadoop.env, spark/Dockerfile, spark/submit.sh
+scripts/     échantillon (fictif ou réel)                    tests/      test_storage_logic.py, test_ml_logic.py, test_streaming_logic.py (Spark local)
 data/        non versionné                                   docs/       livrable3-stockage.md (conformité, résultats)
 docker-compose.yml   .env.example   .gitattributes   README.md
 ```
@@ -290,11 +353,14 @@ docker-compose.yml   .env.example   .gitattributes   README.md
 ## 9. Limites connues et suite
 
 - `event_id` et `event_time` sont simulés ; `event_time` représente l'heure du rejeu, pas celle de l'impression réelle. Pour le découpage temporel train/test, l'ordre de `event_id` fera foi.
-- Les doublons causés par un renvoi des mêmes lignes par le producteur ne sont pas filtrés à l'archivage ; la déduplication par `event_id` sera faite avant l'entraînement.
+- Les doublons causés par un renvoi des mêmes lignes par le producteur ne sont pas filtrés à l'archivage ; l'entraînement les retire par `event_id` (`dropDuplicates`).
 - Un micro-lot toutes les 30 s produit de petits fichiers Parquet ; un compactage pourra être ajouté.
 - Un seul NameNode (pas de haute disponibilité) : acceptable pour un cluster simulé.
 - Les couches ont été validées sur données fictives ; le sujet et le dataset restent à faire valider par l'enseignant.
-- Prochaines étapes : entraînement Spark ML (comparaison de 3 techniques, tuning, modèle sauvegardé dans HDFS), inférence en streaming, PostgreSQL, tableau de bord, test complet de reprise, rapport et vidéo.
+- Le réglage reste volontairement petit (grille de 2 à 4 combinaisons) ; avec le vrai dataset, on pourra élargir la grille et augmenter `--hash-features`.
+- Les prédictions sont écrites dans HDFS ; leur écriture dans une base de données et le tableau de bord font partie de la couche de restitution (à venir).
+- Le job `predictor` charge le modèle au démarrage : pour utiliser une nouvelle version, le redémarrer (`docker compose restart predictor`).
+- Prochaines étapes : PostgreSQL, tableau de bord (bonus), test complet de reprise, rapport et vidéo.
 
 ## 10. Contributions
 

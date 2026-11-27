@@ -2,7 +2,9 @@
 #   Ingestion : Kafka (KRaft) + producteur Python
 #   Stockage  : HDFS (1 NameNode + 2 DataNodes, réplication 2) + Spark (1 master + 2 workers)
 #               + job Structured Streaming Kafka -> HDFS (Parquet)
-# Les couches ML, inférence en streaming et restitution seront ajoutées dans la suite du projet.
+#   ML        : entraînement batch (service spark-job, profil "tools")
+#   Streaming : inférence Kafka -> modèle -> prédictions dans HDFS (service predictor, profil "inference")
+# La couche de restitution (base de données, tableau de bord) sera ajoutée dans la suite du projet.
 name: adclick
 
 # Image Spark commune au master, aux workers et aux jobs (construite depuis infra/spark)
@@ -193,7 +195,7 @@ services:
     container_name: archiver
     hostname: archiver
     entrypoint: ["/opt/submit.sh"]
-    command: ["/app/streaming/kafka_to_hdfs.py"]
+    command: ["--driver-memory", "512m", "/app/streaming/kafka_to_hdfs.py"]
     environment:
       KAFKA_BOOTSTRAP: kafka:9092
       KAFKA_TOPIC: ${KAFKA_TOPIC:-ad-impressions}
@@ -216,7 +218,38 @@ services:
         condition: service_started
     restart: unless-stopped
 
-  # Jobs batch Spark lancés à la demande : docker compose run --rm spark-job /app/batch/indicators.py
+  # Voie chaude : prédiction en continu avec le modèle sauvegardé dans HDFS.
+  # Démarrage explicite (profil "inference") : docker compose up -d predictor
+  predictor:
+    <<: *spark
+    container_name: predictor
+    hostname: predictor
+    profiles: ["inference"]
+    entrypoint: ["/opt/submit.sh"]
+    command: ["--driver-memory", "512m", "/app/streaming/predict_stream.py"]
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-ad-impressions}
+      HDFS_URL: hdfs://namenode:9000
+      SPARK_CORES_MAX: "1"    # 1 cœur, comme archiver : il en reste 2 pour un job batch
+    volumes:
+      - ./streaming:/app/streaming:ro
+    ports:
+      - "4041:4040"     # interface web du job : http://localhost:4041
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      hdfs-init:
+        condition: service_completed_successfully
+      spark-master:
+        condition: service_started
+      spark-worker-1:
+        condition: service_started
+      spark-worker-2:
+        condition: service_started
+    restart: "no"
+
+  # Jobs batch Spark lancés à la demande : docker compose run --rm spark-job /app/batch/<job>.py
   spark-job:
     <<: *spark
     profiles: ["tools"]

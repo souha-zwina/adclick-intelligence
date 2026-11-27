@@ -19,6 +19,9 @@ RUN chmod 644 /opt/spark/jars/spark-sql-kafka-0-10_2.12-*.jar \
               /opt/spark/jars/kafka-clients-3.4.1.jar \
               /opt/spark/jars/commons-pool2-2.11.1.jar
 
+# numpy est requis par pyspark.ml (Spark ML) ; version fixée et compatible avec PySpark 3.5.
+RUN (pip3 install --no-cache-dir --break-system-packages numpy==1.26.4 || pip3 install --no-cache-dir numpy==1.26.4)
+
 # Script de soumission commun à tous les jobs (supprime les fins de ligne Windows éventuelles)
 COPY submit.sh /opt/submit.sh
 RUN sed -i 's/\r$//' /opt/submit.sh && chmod 755 /opt/submit.sh
