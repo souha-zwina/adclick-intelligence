@@ -17,6 +17,7 @@ import os
 
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
+from postgres import save_to_postgres
 
 INT_COLS = ["I%d" % i for i in range(1, 14)]
 CAT_COLS = ["C%d" % i for i in range(1, 27)]
@@ -89,7 +90,7 @@ def compute_indicators(df):
 def main():
     hdfs = os.getenv("HDFS_URL", "hdfs://namenode:9000")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--input", default=hdfs + "/data/impressions")
+    ap.add_argument("--input", default=hdfs + "/data/impressions_dedup")
     ap.add_argument("--output", default=hdfs + "/indicators")
     args = ap.parse_args()
 
@@ -104,6 +105,7 @@ def main():
         print("\n=== %s ===" % name)
         result.show(50, truncate=False)
         result.write.mode("overwrite").parquet("%s/%s" % (args.output, name))
+        save_to_postgres(result, "batch_%s" % name)
     print("\nIndicateurs sauvegardés dans %s" % args.output)
 
 

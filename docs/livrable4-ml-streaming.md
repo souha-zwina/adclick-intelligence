@@ -1,87 +1,60 @@
-# Livrable 4 – Apprentissage automatique et inférence en streaming
+# Livrable 4 – Apprentissage et inférence en streaming
 
-Équipe : Souhaila ELMOUJIBI, Hajar AITLAKSSIR. Suite du [livrable 3](livrable3-stockage.md) (ingestion et stockage).
+Équipe : Hajar AITLAKSSIR et Souhaila EL MOUJIBI. Exécution observée le 17 décembre 2026.
 
-> Toutes les valeurs ci-dessous viennent d'exécutions sur le cluster Docker, avec des **données fictives** au format
-> Criteo (`scripts/generate_fake_sample.py`, 80 000 lignes). Leur étiquette (clic) est tirée au hasard,
-> indépendamment des variables : **aucun modèle ne peut y apprendre**. Ces résultats prouvent le fonctionnement
-> technique de la chaîne, pas la qualité d'un modèle. Les performances du projet seront celles du vrai dataset Criteo.
+## Conformité ML
 
-## 1. Conformité à la fiche
-
-| Exigence de la fiche | Réalisation | État |
+| Exigence | Réalisation | État |
 |---|---|---|
-| Lire l'historique HDFS avec Spark pour entraîner un modèle | `batch/train_model.py`, exécuté sur le cluster (2 exécuteurs, 1 par worker) | Fait |
-| Transformations apprises sur l'entraînement seulement | pipeline Spark ML ajusté sur le jeu d'entraînement (médiane, normalisation) ; hachage sans apprentissage | Fait |
-| Variables disponibles au moment de la prédiction uniquement | seules `I1..I13` et `C1..C26` ; `event_id`, `event_time` et métadonnées Kafka exclus | Fait |
-| Découpage sans fuite de données | découpage **chronologique** par `event_id` : 60 % / 20 % / 20 % | Fait |
-| Référence simple de comparaison | « jamais de clic » (exactitude 0,7558 sur le test) | Fait |
-| Comparer au moins 3 techniques | régression logistique, forêt aléatoire, GBT | Fait |
-| Régler une technique | grille sur `regParam` de la régression logistique (3 valeurs), évaluée sur la validation | Fait |
-| Métriques adaptées au déséquilibre | AUC-PR, AUC-ROC, précision, rappel, F1, matrice de confusion | Fait |
-| Modèle sauvegardé, versionné, prêt pour l'inférence | `/models/adclick_v20261127_022430` (conservée) et `/models/adclick_latest` | Fait |
-| Inférence en streaming avec source Kafka | `streaming/predict_stream.py` (Structured Streaming), charge le modèle au démarrage | Fait |
-| Délai de prédiction observé | colonne `latency_seconds`, relue par `batch/check_predictions.py` | Fait |
-| Reprise après arrêt de la voie chaude | checkpoint `/checkpoints/predictor` | **Non exécuté** (à faire et à documenter) |
-| Écriture dans une base de données, tableau de bord | couche de restitution | À faire (livrable suivant) |
-| Vrai dataset Criteo, rapport, vidéo | — | À faire |
+| Découpage train / validation / test | Chronologique par `event_id` : 179 869 / 59 913 / 60 218 lignes | Réalisé |
+| Transformations sans fuite | Pipeline Spark ML ajusté sur l’entraînement ; variables I1..I13 imputées et normalisées, C1..C26 hachées | Réalisé |
+| Trois techniques comparées | Régression logistique, forêt aléatoire et GBT | Réalisé |
+| Réglage | Grille de 4 couples `maxDepth` / `maxIter` sur le meilleur modèle | Réalisé |
+| Évaluation et référence | AUC-PR, AUC-ROC, précision, rappel, F1, exactitude, matrice de confusion et référence « jamais de clic » | Réalisé |
+| Modèle versionné | Pipeline sauvegardé dans `/models/adclick_v20261217_184549` et `/models/adclick_latest` | Réalisé |
+| Inférence temps réel | Spark Structured Streaming lit Kafka, charge le modèle, écrit les prédictions Parquet dans HDFS et mesure le délai | Réalisé |
+| Écriture en base | `batch/check_predictions.py` publie le snapshot HDFS dans la table PostgreSQL `predictions` | Validé : 1 150 lignes / 1 150 IDs distincts |
+| Reprise du pipeline | Archiveur arrêté pendant l’envoi de 500 nouveaux IDs, puis redémarré depuis le checkpoint ; HDFS et PostgreSQL vérifiés | Validé |
 
-## 2. Apprentissage : résultats (données fictives)
+## Comparaison sur validation
 
-Découpage chronologique de 80 000 lignes : entraînement 47 969 (25,13 % de clics), validation 15 968 (25,14 %), test 16 063 (24,42 %).
+| Technique | AUC-PR | AUC-ROC | Précision | Rappel | F1 | Exactitude |
+|---|---:|---:|---:|---:|---:|---:|
+| Régression logistique | 0,4741 | 0,7127 | 0,3968 | 0,6916 | 0,5043 | 0,6334 |
+| Forêt aléatoire | 0,4768 | 0,7100 | 0,4173 | 0,6362 | 0,5040 | 0,6625 |
+| GBT | **0,5048** | **0,7264** | 0,4146 | 0,6807 | **0,5153** | 0,6548 |
 
-**Comparaison sur la validation** (poids de classe équilibrés) :
+La meilleure AUC-PR sur validation est obtenue par GBT. Réglage : profondeur 3 / 20 itérations = 0,4952 ; 3 / 40 = 0,5083 ; 5 / 20 = 0,5162 ; 5 / 40 = **0,5267**. Le modèle final utilise `maxDepth=5` et `maxIter=40`.
 
-| Technique | AUC-PR | AUC-ROC | Précision | Rappel | F1 | Exactitude | Durée |
-|---|---|---|---|---|---|---|---|
-| Régression logistique | 0,2573 | 0,5090 | 0,2597 | 0,4904 | 0,3395 | 0,5203 | 77 s |
-| Forêt aléatoire | 0,2518 | 0,4995 | 0,2538 | 0,3843 | 0,3057 | 0,5611 | 74 s |
-| GBT | 0,2524 | 0,5012 | 0,2526 | 0,5270 | 0,3415 | 0,4889 | 160 s |
+## Résultat final sur test
 
-Technique retenue (meilleure AUC-PR de validation) : régression logistique. Réglage de `regParam` : 0,001 → 0,2574 ; 0,01 → 0,2573 ; 0,1 → 0,2572. Le réglage ne change rien d'utile.
+| Modèle | AUC-PR | AUC-ROC | Précision | Rappel | F1 | Exactitude |
+|---|---:|---:|---:|---:|---:|---:|
+| GBT réglé | **0,4971** | **0,7345** | 0,4082 | 0,6890 | 0,5126 | 0,6589 |
+| Référence « jamais de clic » | 0,2604 | 0,5000 | 0 | 0 | 0 | 0,7396 |
 
-**Évaluation finale sur le test** (utilisé une seule fois) :
+Matrice de confusion sur le test : TP = 10 803, FP = 15 664, FN = 4 876, TN = 28 875. La référence a une exactitude supérieure parce qu’elle prédit toujours la classe majoritaire, mais elle ne trouve aucun clic. L’AUC-PR, le rappel et le F1 sont donc plus informatifs que l’exactitude seule. Le GBT améliore nettement l’AUC-PR par rapport au taux de base (0,2604), tout en conservant des faux positifs nombreux.
 
-| | AUC-PR | AUC-ROC | Précision | Rappel | F1 | Exactitude |
-|---|---|---|---|---|---|---|
-| Régression logistique réglée | 0,2425 | 0,4938 | 0,2375 | 0,4486 | 0,3105 | 0,5135 |
-| Référence « jamais de clic » | 0,2442 | 0,5000 | 0,0000 | 0,0000 | 0,0000 | 0,7558 |
+## Inférence en continu
 
-Matrice de confusion (test) : TP = 1 760, FP = 5 652, FN = 2 163, TN = 6 488.
+Le modèle a été chargé depuis `/models/adclick_latest`. Après un premier démarrage trop tôt, 150 événements seulement avaient été prédits. Une fois les logs `Modèle chargé` et `Prédiction démarrée` observés, 500 événements de l’historique ont été envoyés, puis 500 IDs hors historique. Le snapshot final contient **1 150 prédictions pour 1 150 événements distincts**, IDs 80 350 à 80 999 et 300 000 à 300 499.
 
-**Lecture.**
-- L'AUC-ROC (0,49 à 0,51 pour les trois techniques) et l'AUC-PR (proche du taux de clic de 0,24 à 0,25) montrent que le modèle ne fait pas mieux que le hasard. Les écarts entre techniques (0,2573, 0,2518, 0,2524) et l'effet du réglage (0,0002) sont du bruit : **le choix de la technique n'est pas interprétable sur ces données**.
-- L'exactitude du modèle (0,5135) est inférieure à celle de la référence (0,7558). Ce n'est pas une anomalie : les poids de classe équilibrés poussent le modèle à prédire « clic » sur environ 46 % des lignes (TP + FP = 7 412 sur 16 063). L'exactitude seule est trompeuse sur des classes déséquilibrées ; la précision de 0,2375 est le taux de clic de base, ce qui confirme l'absence de signal.
-- La durée totale de l'entraînement (comparaison, réglage, réentraînement, sauvegarde) est d'environ 8 minutes sur le cluster de développement (2 cœurs au total, exécuteurs de 512 Mo).
+| Mesure | Résultat |
+|---|---:|
+| Clics réels / clics prédits | 266 / 434 |
+| Vrais négatifs / faux positifs | 640 / 244 |
+| Faux négatifs / vrais positifs | 76 / 190 |
+| Délai moyen | 3,35 s |
+| Délai médian | 1,68 s |
+| Délai au 95e centile | 11,11 s |
+| Délai maximum | 12,25 s |
 
-## 3. Inférence en streaming : résultats (données fictives)
+### Limite de la démonstration streaming
 
-Procédure : `predictor` démarré, puis 500 nouveaux événements publiés (lignes 80 000 à 80 499) à 50 messages par seconde. Contrôle par `batch/check_predictions.py` :
+La tranche 80 350–80 999 appartient à l’historique d’entraînement. En revanche, les IDs 300 000–300 499 sont hors historique et ont bien produit 500 prédictions supplémentaires. Sur cette tranche, la matrice de confusion dérivée des sorties globales est TN=254, FP=115, FN=43, TP=88 (131 clics réels, 203 clics prédits). Les délais affichés ci-dessus agrègent les 1 150 événements, y compris les démarrages à froid.
 
-| Indicateur | Valeur |
-|---|---|
-| Prédictions / événements distincts | 500 / 500 (identifiants 80 000 à 80 499, aucun doublon) |
-| Clics réels / clics prédits | 127 (25,4 %) / 226 (45,2 %) |
-| Matrice de confusion (réel, prédit) | (0,0) = 207 ; (0,1) = 166 ; (1,0) = 67 ; (1,1) = 60 |
-| Précision / rappel / F1 / exactitude | 0,2655 / 0,4724 / 0,3399 / 0,534 |
-| Probabilités de clic | comprises entre 0,39 et 0,55 sur les exemples : modèle quasi indécis |
+Pendant que l’archiveur était arrêté, les 500 IDs 300 000–300 499 ont été publiés. Après reprise, le brut a atteint 301 500 lignes et 300 500 IDs distincts. La copie analytique dédupliquée `/data/impressions_dedup` contient 300 500 lignes et le `batch_summary` actualisé rapporte 75 224 clics. `fsck /` a confirmé HDFS `HEALTHY`, deux DataNodes, réplication moyenne 2.0, 126 blocs validés, aucun bloc manquant, corrompu ou sous-répliqué.
 
-**Délai observé entre le message Kafka et la prédiction (secondes) :**
+## Provenance, équipe et livrables
 
-| Moyenne | Médiane | 95e centile | Maximum |
-|---|---|---|---|
-| 17,06 | 4,64 | 38,75 | 39,25 |
-
-**Lecture.**
-- La médiane de 4,6 s est cohérente avec un micro-lot de 5 secondes : en régime normal, un événement est prédit dans les secondes qui suivent sa publication.
-- La distribution est très étalée (moyenne bien supérieure à la médiane, maximum proche de 39 s) : une partie des événements a attendu plusieurs dizaines de secondes. La cause n'a pas été diagnostiquée. Hypothèses plausibles : démarrage à froid du premier micro-lot (chargement des classes, du modèle) et ressources très limitées (1 cœur, 512 Mo pour l'exécuteur, machine de développement de 8 Go de RAM). Le détail durée par micro-lot est consultable dans l'interface du job (http://localhost:4041, onglet « Structured Streaming »).
-- Les probabilités et la matrice de confusion confirment le constat de l'apprentissage : sans signal dans les données fictives, les prédictions sont proches du hasard.
-
-## 4. Limites connues
-
-- Données fictives : aucune conclusion sur la qualité du modèle ; vrai dataset Criteo et validation du sujet par l'enseignant à faire.
-- Réglage volontairement minimal (une grille de 3 valeurs), imposé par la machine de développement.
-- Le modèle est chargé une seule fois au démarrage de `predictor` : pour utiliser une nouvelle version, redémarrer le job.
-- Délai de prédiction non stabilisé sur cette machine (voir §3).
-- Les prédictions sont écrites dans HDFS (`/predictions`) ; leur écriture en base de données et le tableau de bord relèvent de la couche de restitution.
-- Test de reprise de la voie chaude non encore exécuté.
+Le dépôt utilise `data/sample.tsv`. Confirmer la provenance exacte, les conditions d’utilisation et la validation préalable par l’enseignante avant d’affirmer que les scores représentent des résultats sur le dataset Criteo authentique. La fiche de projet mentionne quatre étudiants, tandis que l’équipe déclarée ici comprend Hajar AITLAKSSIR et Souhaila EL MOUJIBI : demander à l’enseignante comment présenter le binôme si la composition à quatre n’est pas modifiable. Le rapport final doit préciser les contributions réellement effectuées par chacune, rester sous 20 pages et être accompagné de la vidéo de 10 minutes demandée.

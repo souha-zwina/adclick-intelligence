@@ -1,0 +1,22 @@
+Résultats batch final sur la copie dédupliquée — 18 décembre 2026
+
+Pipeline :
+1. Source brute conservée dans /data/impressions.
+2. batch/deduplicate.py a créé /data/impressions_dedup, une ligne par event_id.
+3. batch/indicators.py exécuté sur cette copie avec Spark (1 cœur, driver/executor 512 MiB).
+
+Résumé Spark : 300500 lignes ; 300500 événements distincts ; 75224 clics ; CTR = 0,2503294509151414 (25,033 %) ; IDs 0–300499.
+Répartition par partition dans la copie dédupliquée : partition 0 = 100013 ; partition 1 = 100386 ; partition 2 = 100101.
+
+Les six tables publiées dans PostgreSQL : batch_summary, batch_by_partition, batch_missing, batch_numeric_stats, batch_ctr_by_c1, batch_ctr_by_i1_range.
+Valeurs manquantes notables : I1 = 42,96 % ; I12 = 76,79 % ; C22 = 77,80 %.
+CTR par tranche I1 : 0–4 = 27,43 % ; 5–19 = 42,90 % ; 20–99 = 46,79 % ; 100+ = 46,32 % ; manquant = 17,73 %.
+
+Archive brute : 301500 lignes physiques, 300500 IDs distincts, 75451 clics. Les 1000 répétitions restent dans /data/impressions ; elles sont absentes de /data/impressions_dedup.
+
+Contrôle final HDFS (hdfs fsck /) : HEALTHY ; 2 DataNodes ; 158 fichiers ; 126 blocs validés ; taille totale 53881668 octets ; facteur de réplication 2 ; réplication moyenne 2,0 ; 0 bloc manquant, corrompu ou sous-répliqué.
+
+
+
+Statut final : Kafka est healthy ; le conteneur archiver est resté actif 4 minutes après son démarrage et le job a affiché « Archivage démarré ». Les avertissements de connexion initiaux étaient transitoires au démarrage du broker.
+

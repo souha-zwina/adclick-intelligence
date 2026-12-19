@@ -10,14 +10,13 @@ Objectif du projet : prédire le clic sur une publicité (classification binaire
 >
 > - **Apprentissage (voie froide)** : un job **Spark ML** (`batch/train_model.py`) relit l'historique Parquet, compare 3 techniques, règle la meilleure et sauvegarde un **modèle versionné** (pipeline complet) dans HDFS.
 > - **Inférence (voie chaude)** : un job **Spark Structured Streaming** (`streaming/predict_stream.py`) charge ce modèle au démarrage et prédit le clic sur les nouveaux événements Kafka ; les prédictions sont écrites dans HDFS avec le délai observé.
+> - **Restitution** : les indicateurs batch et le snapshot des prédictions sont publiés dans PostgreSQL. Le tableau de bord Streamlit reste un bonus.
 >
-> Restent à faire : base de restitution PostgreSQL et tableau de bord (bonus).
->
-> **Les démonstrations ont été faites sur des données FICTIVES** générées au format Criteo (`scripts/generate_fake_sample.py`). Le vrai dataset Criteo sera utilisé pour le ML, après validation du sujet et des données par l'enseignant. Les statistiques affichées avec les données fictives (nombre de clics, taux de clic...) ne sont donc pas des résultats.
+> Les résultats d'exécution du 17/12/2026 portent sur 300 000 lignes lues depuis `data/sample.tsv`. Avant le dépôt final, préciser la provenance exacte du fichier et joindre la validation du sujet/dataset par l'enseignante. Ne pas présenter les mesures comme des résultats métier si le fichier est synthétique.
 
 ## 1. Architecture globale du pipeline (cible)
 
-Le pipeline suit les quatre couches demandées : ingestion, stockage (voie froide), streaming (voie chaude) et restitution, avec Spark SQL, Spark Structured Streaming et Spark ML pour l'analytique. **Les couches d'ingestion (Kafka + producteur) et de stockage (HDFS + Spark + archivage) sont implémentées** ; les autres composants sont conçus et seront ajoutés dans les livrables suivants.
+Le pipeline suit les quatre couches demandées : ingestion, stockage (voie froide), streaming (voie chaude) et restitution, avec Spark SQL, Spark Structured Streaming et Spark ML pour l'analytique. PostgreSQL stocke les six tables d'indicateurs batch et un snapshot de la table de prédictions produit par le contrôle Spark.
 
 ```mermaid
 flowchart LR
@@ -63,10 +62,10 @@ Tous les traitements Spark (archivage, indicateurs, entraînement, inférence) s
 | Stockage | `spark-job` | Jobs batch à la demande (indicateurs) | PySpark (`batch/indicators.py`) | **Implémenté** |
 | Traitement | `spark-job` (ML) | Entraînement : 3 techniques, réglage, modèle versionné dans HDFS | PySpark (`batch/train_model.py`) | **Implémenté** |
 | Traitement | `predictor` | Voie chaude : Kafka → modèle → prédictions dans HDFS (profil `inference`) | PySpark (`streaming/predict_stream.py`) | **Implémenté** |
-| Restitution | `postgres` | Prédictions et indicateurs batch | PostgreSQL 16 | Prévu |
-| Restitution | `dashboard` | Affichage avec actualisation automatique (bonus) | Streamlit | Prévu |
+| Restitution | `postgres` | Tables des indicateurs batch et des prédictions contrôlées | PostgreSQL 16.6 | **Implémenté** |
+| Restitution | `dashboard` | Indicateurs batch, qualité des données et prédictions (bonus) | Streamlit + Plotly | Implémenté (profil `dashboard`) |
 
-Les versions des composants prévus (PostgreSQL, Streamlit) seront fixées dans le `docker-compose.yml` des livrables suivants.
+Le tableau de bord Streamlit est un bonus. PostgreSQL est démarré par Compose et conserve ses données dans le volume `postgres-data`.
 
 ## 2. Détail de la couche d'ingestion (implémentée)
 
@@ -89,7 +88,8 @@ data/sample.tsv ──► producer.py ──► Kafka (topic ad-impressions, 3 p
 Kafka (ad-impressions, 3 partitions)
    │  Spark Structured Streaming (job « archiver », sur le cluster Spark)
    ▼
-HDFS : /data/impressions (Parquet, réplication 2)  ──►  Spark SQL (batch/indicators.py)  ──►  /indicators (Parquet)
+HDFS : /data/impressions (archive brute) ──► Spark deduplicate.py ──► /data/impressions_dedup
+                                                                  └──► Spark SQL (indicators.py) ──► /indicators
    │                       │
    │                       └─ blocs répartis sur datanode1 et datanode2 (volumes distincts)
    └─ /checkpoints/archiver : offsets Kafka déjà archivés (reprise après arrêt)
@@ -105,7 +105,7 @@ HDFS : /data/impressions (Parquet, réplication 2)  ──►  Spark SQL (batch/
 | Reprise | `checkpointLocation` dans HDFS : le job relancé reprend aux offsets Kafka mémorisés |
 | Garantie | Écriture **exactement une fois** vers HDFS : source Kafka rejouable + checkpoint + journal des fichiers du sink Parquet de Spark. Un doublon n'apparaît que si le producteur renvoie les mêmes lignes ; il se détecte avec `event_id` (`rows` ≠ `distinct_events` dans `summary`) |
 
-Indicateurs batch calculés par `batch/indicators.py` : `summary` (volume, doublons, clics, taux de clic), `by_partition`, `missing` (taux de valeurs manquantes par colonne), `numeric_stats` (moyenne, min, max des `I*`), `ctr_by_c1` (taux de clic par valeur de `C1`) et `ctr_by_i1_range` (taux de clic par tranche de `I1`, requête **Spark SQL** sur la vue `impressions`).
+`batch/deduplicate.py` construit d'abord la copie analytique `/data/impressions_dedup`, sans modifier l'archive brute. `batch/indicators.py` calcule ensuite `summary`, `by_partition`, `missing`, `numeric_stats`, `ctr_by_c1` et `ctr_by_i1_range` sur cette copie, puis publie les résultats dans PostgreSQL.
 
 Un récapitulatif de conformité à la fiche et les résultats obtenus figurent dans [`docs/livrable3-stockage.md`](docs/livrable3-stockage.md).
 
@@ -127,7 +127,7 @@ Un récapitulatif de conformité à la fiche et les résultats obtenus figurent 
 - Sens d'un événement : une impression publicitaire affichée à un internaute ; `label` indique s'il a cliqué.
 - Le fichier d'origine n'a **ni identifiant ni horodatage** : le producteur ajoute `event_id` (numéro de ligne) et `event_time` (heure d'envoi). Ces deux champs sont **simulés**.
 - Variables explicatives : `I1…I13` et `C1…C26`, toutes disponibles au moment de la prédiction. Cible : `label`.
-- Pour la démonstration actuelle : faux échantillon (`generate_fake_sample.py`), **à ne jamais utiliser pour les résultats du projet**.
+- L'exécution documentée utilise `data/sample.tsv`. Confirmer sa provenance et distinguer données réelles et synthétiques avant de présenter les métriques comme résultats métier.
 
 ### Format d'un événement (JSON)
 
@@ -225,9 +225,12 @@ docker compose exec namenode hdfs dfs -ls /data/impressions
 docker compose exec namenode hdfs fsck /data/impressions -files -blocks -locations
 #    fsck doit afficher « Default replication factor: 2 », « Average block replication: 2.0 » et 0 « Under-replicated blocks »
 
-# 11. Relire l'historique avec Spark et calculer les indicateurs batch
-docker compose run --rm spark-job /app/batch/indicators.py
-#    summary : rows = 80000 et distinct_events = 80000 (aucun doublon)
+# 11. Arrêter brièvement l'archiveur, produire la copie sans doublons puis calculer les indicateurs
+docker compose stop archiver
+docker compose run --rm spark-job --driver-memory 512m /app/batch/deduplicate.py
+docker compose run --rm spark-job --driver-memory 512m /app/batch/indicators.py
+docker compose start archiver
+#    impressions_dedup : rows = distinct_events ; pour 80 000 IDs, les deux valent 80 000
 ```
 
 **Test de reprise (aperçu)** : arrêter le job, publier des événements pendant l'arrêt, relancer, puis vérifier qu'aucun événement n'est perdu ni dupliqué.
@@ -236,7 +239,7 @@ docker compose run --rm spark-job /app/batch/indicators.py
 docker compose stop archiver
 docker compose run --rm producer producer.py --rate 0 --start 80000 --end 90000
 docker compose start archiver
-#    après ~1 minute : relancer l'étape 11 ; attendu : rows = distinct_events = 90000
+#    après ~1 minute : arrêter archiver puis relancer l'étape 11 pour rafraîchir la copie et les indicateurs
 ```
 
 **Test unitaire local de la logique Spark** (sans Docker ni Kafka) : `pip install pyspark==3.5.6 numpy pytest` puis `python -m pytest tests -q`.
@@ -276,7 +279,7 @@ Méthode appliquée par `batch/train_model.py` :
 
 Options : `--max-rows N` (limiter les lignes), `--hash-features N`, `--skip-tuning`.
 
-**Avec les données fictives, le modèle n'apprend rien** (AUC-ROC ≈ 0,5 et AUC-PR ≈ taux de clic) : leur étiquette est tirée au hasard, indépendamment des variables. C'est normal et cela valide le fonctionnement technique, pas la performance. Les résultats du projet seront ceux obtenus sur le vrai dataset Criteo.
+Si le fichier est synthétique avec des labels tirés au hasard, les métriques ne mesurent que le fonctionnement technique. Les résultats réellement observés le 17/12/2026 sont consignés dans [`docs/livrable4-ml-streaming.md`](docs/livrable4-ml-streaming.md) ; confirmer la provenance de `data/sample.tsv` avant leur interprétation métier.
 
 ### Voie chaude : inférence en streaming (toutes plateformes)
 
@@ -299,6 +302,43 @@ docker compose stop predictor
 ```
 
 Si le modèle n'existe pas, `predictor` s'arrête avec le message « Modèle introuvable » et la commande à lancer (étape 13). Interface web du job : http://localhost:4041.
+
+### Restitution dans PostgreSQL
+
+PostgreSQL est lancé par Compose avec le volume persistant `postgres-data`. Les jobs Spark utilisent le driver JDBC PostgreSQL embarqué dans l'image Spark. Ajoutez `POSTGRES_DB=adclick`, `POSTGRES_USER=adclick` et un mot de passe local choisi dans votre `.env` existant (ne remplacez pas ce fichier et ne le commitez jamais). Reconstruisez l'image Spark pour inclure le driver, puis démarrez PostgreSQL :
+
+```powershell
+docker compose build spark-master
+docker compose up -d postgres
+```
+
+`batch/indicators.py` publie les résultats sous `batch_summary`, `batch_by_partition`, `batch_missing`, `batch_numeric_stats`, `batch_ctr_by_c1` et `batch_ctr_by_i1_range`. Après le contrôle d'inférence, `batch/check_predictions.py` actualise la table `predictions` depuis le snapshot Parquet dans HDFS. Les tables sont recréées à chaque exécution du job correspondant (publication idempotente).
+
+Vérifier les tables et quelques mesures :
+
+```powershell
+docker compose exec postgres psql -U adclick -d adclick -c "\dt"
+docker compose exec postgres psql -U adclick -d adclick -c "SELECT * FROM batch_summary;"
+docker compose exec postgres psql -U adclick -d adclick -c "SELECT COUNT(*) AS predictions, COUNT(DISTINCT event_id) AS distinct_events FROM predictions;"
+```
+
+Les commandes ci-dessus utilisent les valeurs locales par défaut. Si `.env` définit un autre utilisateur ou une autre base, remplacez `adclick` dans les options `-U` et `-d`.
+
+### Tableau de bord Streamlit (bonus)
+
+Le tableau de bord lit les tables PostgreSQL publiées par Spark. Il présente le volume d'impressions, le CTR, la répartition par partition, les CTR par tranche I1 et catégorie C1, les valeurs manquantes, les statistiques numériques et, lorsque la table `predictions` existe, les latences et la matrice de confusion. Le cache se rafraîchit toutes les 30 secondes ; le bouton latéral déclenche une actualisation immédiate.
+
+```powershell
+docker compose --profile dashboard up -d --build dashboard
+```
+
+Ouvrir [http://localhost:8501](http://localhost:8501). Pour arrêter le dashboard :
+
+```powershell
+docker compose stop dashboard
+```
+
+Le profil est optionnel : les services du pipeline restent indépendants du dashboard. Les identifiants PostgreSQL sont transmis par les variables Compose existantes et ne sont pas enregistrés dans l'image.
 
 ### Pièges connus du stockage
 
@@ -344,7 +384,8 @@ docker compose down -v     # remise à zéro COMPLÈTE : supprime aussi Kafka, H
 
 ```
 ingestion/   producer.py, check_topic.py, Dockerfile        streaming/  kafka_to_hdfs.py (archivage), predict_stream.py (voie chaude)
-batch/       indicators.py, train_model.py, check_predictions.py  infra/      hadoop/hadoop.env, spark/Dockerfile, spark/submit.sh
+batch/       indicators.py, train_model.py, check_predictions.py  dashboard/  app.py, Dockerfile, requirements.txt
+infra/       hadoop/hadoop.env, spark/Dockerfile, spark/submit.sh
 scripts/     échantillon (fictif ou réel)                    tests/      test_storage_logic.py, test_ml_logic.py, test_streaming_logic.py (Spark local)
 data/        non versionné                                   docs/       livrable3-stockage.md (conformité, résultats)
 docker-compose.yml   .env.example   .gitattributes   README.md
@@ -353,16 +394,18 @@ docker-compose.yml   .env.example   .gitattributes   README.md
 ## 9. Limites connues et suite
 
 - `event_id` et `event_time` sont simulés ; `event_time` représente l'heure du rejeu, pas celle de l'impression réelle. Pour le découpage temporel train/test, l'ordre de `event_id` fera foi.
-- Les doublons causés par un renvoi des mêmes lignes par le producteur ne sont pas filtrés à l'archivage ; l'entraînement les retire par `event_id` (`dropDuplicates`).
+- Les doublons causés par un renvoi des mêmes lignes par le producteur restent dans l'archive brute `/data/impressions`. `batch/deduplicate.py` reconstruit `/data/impressions_dedup` en gardant la première occurrence par `event_id`; l'analyse batch lit cette copie et doit être relancée après chaque nouveau lot archivé. L'entraînement retire lui aussi les doublons à la lecture.
 - Un micro-lot toutes les 30 s produit de petits fichiers Parquet ; un compactage pourra être ajouté.
 - Un seul NameNode (pas de haute disponibilité) : acceptable pour un cluster simulé.
-- Les couches ont été validées sur données fictives ; le sujet et le dataset restent à faire valider par l'enseignant.
+- Le sujet a été validé par l'enseignante ; citer la provenance exacte et les conditions d'utilisation du fichier `data/sample.tsv`.
 - Le réglage reste volontairement petit (grille de 2 à 4 combinaisons) ; avec le vrai dataset, on pourra élargir la grille et augmenter `--hash-features`.
-- Les prédictions sont écrites dans HDFS ; leur écriture dans une base de données et le tableau de bord font partie de la couche de restitution (à venir).
+- Les indicateurs et le snapshot de prédictions sont publiés dans PostgreSQL depuis les jobs batch ; le dashboard bonus Streamlit se lance avec `docker compose --profile dashboard up -d --build dashboard`.
 - Le job `predictor` charge le modèle au démarrage : pour utiliser une nouvelle version, le redémarrer (`docker compose restart predictor`).
-- Prochaines étapes : PostgreSQL, tableau de bord (bonus), test complet de reprise, rapport et vidéo.
+- Contrôles PostgreSQL et reprise de l’archiveur exécutés ; les indicateurs finaux lisent la copie dédupliquée (300 500 lignes/IDs, 75 224 clics). `hdfs fsck /` confirme un état HEALTHY, 126 blocs et réplication moyenne 2.0. Après nouvelle ingestion, régénérer `/data/impressions_dedup` avant les indicateurs.
+- Avant la remise : citer la provenance et les conditions d’utilisation de `data/sample.tsv`, confirmer avec l’enseignante comment présenter le binôme de deux étudiantes alors que la fiche prévoit quatre membres, et enregistrer la vidéo de 10 minutes. Le dashboard est un bonus.
 
 ## 10. Contributions
 
-- Souhaila ELMOUJIBI
-- Hajar AITLAKSSIR
+- Hajar AITLAKSSIR — orchestration Docker, cluster et intégration du pipeline (répartition proposée, à confirmer en équipe).
+- Souhaila EL MOUJIBI — données, ingestion, analyse batch et documentation (répartition proposée, à confirmer en équipe).
+- Le groupe est composé de deux étudiantes ; la fiche de projet mentionne quatre étudiants. Faire confirmer à l'enseignante la présentation de ce binôme dans le rapport.
