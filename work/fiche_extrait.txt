@@ -1,0 +1,121 @@
+--- PAGE 1 ---
+  Pr. El Ghali Btihal 
+ 
+Pipeline Big Data de bout en bout Page 1 sur 3 
+Fiche de projet  
+Pipeline Big Data de bout en bout  
+Groupe de 4 étudiants | Durée : 7 semaines 
+Délai / Présentations : Semaine du 7 décembre  
+Modules : Big Data Plateformes et Big Data Analytics. 
+1. Objectif du projet 
+Concevoir, implémenter et documenter un pipeline qui collecte un flux de données, le conserve dans HDFS, 
+produit des analyses historiques, entraîne un modèle Spark ML et réalise des prédictions en temps  réel. La solution 
+doit fonctionner sur un cluster distribué simulé avec Docker et être remise dans un dépôt GitHub reproductible. 
+2. Topologie du cluster Docker 
+Le cluster doit comprendre au minimum un master Spark et deux workers distincts, ainsi qu’un NameNode HDFS 
+et deux DataNodes (au niveau de la couche de stockage). 
+ 
+•  Des conteneurs supplémentaires sont possibles pour Kafka, les applications, la base de restitution et le tableau 
+de bord. 
+•  Tous les traitements Spark doivent utiliser le cluster. 
+•  Avec deux DataNodes, configurez une réplication HDFS de 2 et des volumes persistants distincts. 
+3. Les quatre couches attendues 
+• Ingestion :  Publier les événements dans un topic Kafka avec un script producteur, NiFi ou Debezium. Le 
+producteur peut aussi rejouer un CSV; la source du traitement Spark structured streaming doit être Kafka. 
+• Stockage (Voie froide) : Archiver le flux utile dans HDFS, en Parquet ou C SV, puis lire cet historique avec 
+Spark pour calculer des indicateurs et entraîner un modèle ML. 
+• Streaming ( Voie chaude ) : Un job Structured Streaming charge au démarrage le modèle sauvegardé, puis 
+prédit sur les nouveaux événements Kafka. Le modèle inclut les préparations nécessaires à l’inférence. 
+• Analytique : Spark SQL + Spark Structured Streaming + Spark ML pour l’analyse de données, l’extraction de 
+connaissances et la gestion de streaming en entrée du moteur de traitement Spark. 
+• Restitution : Stocker les prédictions et les indicateurs batch dans une base au choix, par exemple 
+PostgreSQL, MongoDB, Cassandra ou autres. Éventuellement (Bonus), les présenter dans un tableau de bord 
+simple avec actualisation automatique, par exemple Streamlit, Dash, Power BI, Grafana ou Kibana. 
+4. Choix du sujet et exigences ML 
+Le sujet métier et le dataset doivent être validés par l’enseignant avant le développement. Utilisez un même 
+langage pour les jobs Spark du groupe : Python avec PySpark, Scala ou Java. Choisissez une seule tâche ML. 
+Tâche Exemples de sujets Exigence particulière 
+Classification Fraude, maintenance prédictive, analyse de sentiments Labels exploitables et interprétation des faux positifs et faux négatifs. 
+Régression Prix, consommation, demande ou trafic Cible et unité explicites ; horizon et découpage temporel pour une prévision. 
+Recommandation 
+Option avancée 
+Filtrage collaboratif avec ALS à partir des 
+interactions 
+Scénario de scoring ou de recommandation validé ; 
+stratégie pour les utilisateurs et articles inconnus.  
+- Données à documenter.  Précisez la provenance et les conditions d’utilisation, le volume, le sens d’un 
+événement, son identifiant, son horodatage, les variables explicatives et la cible ou le signal d’interaction. 
+Seules les informations disponibles au moment de la prédiction peuvent servir de variables explicatives. 
+
+--- PAGE 2 ---
+  Pr. El Ghali Btihal 
+ 
+Pipeline Big Data de bout en bout Page 2 sur 3 
+• Évaluation obligatoire.  Séparez entraînement et test ; ajustez les transformations apprises sur 
+l’entraînement uniquement. Présentez une référence simple et des métriques adaptées : matrice de 
+confusion, précision, rappel et F1 pour la classification ; MAE ou RMSE pour la régression ; métriques 
+adaptées au scénario pour la recommandation. Interprétez les résultats et les limites. 
+• Tuning obligatoire. Tester trois techniques ML différentes, puis choisir l’une à régler (Model tuning), en 
+modifiant quelques paramètres spécifiques à la technique ML choisie. 
+5. Planning de réalisation sur cinq semaines 
+Semaine Travaux prioritaires Jalon attendu 
+1 Valider le sujet et les données ; préparer Docker, HDFS, Spark, Kafka et le dépôt. Cluster opérationnel et événements publiés dans Kafka. 
+2 Consommer Kafka, archiver dans HDFS et calculer les premiers indicateurs. Démonstration intermédiaire Kafka → Spark → HDFS → analyse batch. 
+3 Préparer, entraîner, évaluer et sauvegarder le pipeline ML. Modèle évalué, versionné et prêt pour l’inférence. 
+4 Intégrer l’inférence, la base de restitution et le tableau de bord. Démonstration complète du producteur à la visualisation. 
+5 - 7 Vérifier la reprise et le lancement  des requêtes streaming ; finaliser le rapport et la vidéo. Dépôt reproductible et livrables finalisés.  
+6. Répartition entre les quatre étudiants 
+L’équipe adapte son organisation à ses compétences. Sur le rapport final, vous devez indiquer qui a fait quoi. 
+ 
+• Travail collectif. L’intégration, les vérifications, la documentation et la démonstration doit mobiliser les quatre 
+membres. Chaque étudiant doit comprendre l’architecture complète. Organisez au moins un point d’intégration 
+par semaine. 
+7. Livrables à déposer sur GitHub/ vidéo sur Google Drive: 
+• Code source complet et commenté , organisé par exemple dans /ingestion, /batch, /streaming, /dashboard, /infra et 
+/docs. 
+• Infrastructure reproductible  : docker-compose.yml, Dockerfiles et configurations nécessaires, versions fixées, 
+dépendances et .env.example sans secrets. 
+• README de lancement  : prérequis et ressources, démarrage par docker compose up, initialisation, constitution 
+de l’historique, entraînement, inférence et accès au tableau de bord. Les étapes du scénario peuvent utiliser des 
+commandes distinctes. 
+• Rapport professionnel suivant les rubriques de la page suivante, avec les contributions des quatre étudiants et 
+les résultats interprétés. 
+• Vidéo de 10 minutes  présentant le cas métier, l’architecture, les résultats ML (Comparaison et tuning) et le flux 
+actif jusqu’au tableau de bord. 
+8. Contenu obligatoire du rapport 
+Le rapport doit permettre de comprendre les choix effectués, de reproduire la solution et d’identifier le travail de 
+chaque membre. Sa taille ne doit pas dépasser les 20 pages ( un rapport de 15 pages bien argumenté et non un 
+rapport de beaucoup trop de pages remplis de captures d’écran et de code) 
+• Cas métier et données : problème, objectif de prédiction, provenance, schéma, cible et qualité des données. 
+• Architecture et lancement  : schéma des services et des flux, rôles des conteneurs, versions, ressources et guide 
+pas à pas. 
+• Analyse batch et ML  : indicateurs, préparation, découpage des données, modèle, métriques, interprétation et 
+version sauvegardée. 
+• Streaming et restitution  : inférence, checkpoints, écritures en base, actualisation, délai observé et vérification 
+d’une reprise. 
+
+--- PAGE 3 ---
+  Pr. El Ghali Btihal 
+ 
+Pipeline Big Data de bout en bout Page 3 sur 3 
+• Contributions individuelles et bilan : tableau ci-dessous, tâches communes, difficultés rencontrées, solutions et 
+limites. 
+9. Contributions individuelles des quatre étudiants 
+- Le rapport doit obligatoirement préciser les tâches effectivement réalisées par chacun des quatre 
+étudiants. Pour chaque membre, indiquez les développements, configurations, analyses, vérifications et 
+travaux de documentation auxquels il a contribué, ainsi que les livrables correspondants. 
+- Tableau à compléter dans le rapport.  Ajoutez des lignes si nécessaire. Pour une tâche réalisée à plusieurs, 
+précisez la contribution de chaque participant. 
+Étudiant 
+Nom et prénom Tâches effectivement réalisées 
+Étudiant 1  
+................................ À compléter 
+Étudiant 2  
+................................ À compléter 
+Étudiant 3  
+................................ À compléter 
+Étudiant 4  
+................................ À compléter 
+ 
+ 
+  

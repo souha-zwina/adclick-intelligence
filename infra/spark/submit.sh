@@ -16,6 +16,6 @@ exec /opt/spark/bin/spark-submit \
   --conf spark.hadoop.dfs.replication=2 \
   --conf spark.sql.shuffle.partitions=3 \
   --conf spark.cores.max="${SPARK_CORES_MAX:-2}" \
-  --conf spark.executor.memory=512m \
+  --conf spark.executor.memory=1g \
   --conf spark.ui.showConsoleProgress=false \
   "$@"
