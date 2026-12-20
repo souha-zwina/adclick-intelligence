@@ -1,45 +1,38 @@
-# Livrable 3 – Couche de stockage (voie froide)
+# Livrable 3 – Ingestion, stockage et analyse batch
 
-Équipe : Souhaila ELMOUJIBI, Hajar AITLAKSSIR. Jalon visé : « Kafka → Spark → HDFS → analyse batch » (semaine 2 de la fiche). L'entraînement du modèle ML fera l'objet du livrable suivant.
+Équipe : Hajar AITLAKSSIR et Souhaila EL MOUJIBI. Exécution observée le 17 décembre 2026.
 
-> Toutes les valeurs ci-dessous viennent d'une exécution sur des **données fictives** au format Criteo
-> (`scripts/generate_fake_sample.py`, 80 000 lignes). Ce sont des preuves de fonctionnement, pas des résultats métier.
+## Résumé de conformité
 
-## 1. Conformité à la fiche
-
-| Exigence de la fiche | Réalisation | Où le vérifier | État |
-|---|---|---|---|
-| 1 master Spark + 2 workers distincts | `spark-master`, `spark-worker-1`, `spark-worker-2` (2 cœurs, 1 Go chacun) | http://localhost:8080 : 2 workers ALIVE | Fait |
-| 1 NameNode + 2 DataNodes | `namenode`, `datanode1`, `datanode2` | `hdfs dfsadmin -report` : « Live datanodes (2) » | Fait |
-| Réplication HDFS 2 | `HDFS_CONF_dfs_replication=2` + `spark.hadoop.dfs.replication=2` | `hdfs fsck /data/impressions` : « Average block replication: 2.0 » | Fait |
-| Volumes persistants distincts | `namenode-data`, `datanode1-data`, `datanode2-data`, `kafka-data` | `docker volume ls` | Fait |
-| Tous les traitements Spark sur le cluster | `submit.sh` : `--master spark://spark-master:7077` pour tous les jobs | http://localhost:8080 : applications listées | Fait |
-| Source Structured Streaming = Kafka | `streaming/kafka_to_hdfs.py` (`readStream` format `kafka`) | `docker compose logs archiver` | Fait |
-| Archivage dans HDFS en Parquet | `/data/impressions` (Parquet), checkpoint `/checkpoints/archiver` | `hdfs dfs -ls /data/impressions` | Fait |
-| Lire l'historique avec Spark et calculer des indicateurs | `batch/indicators.py` (DataFrame + **Spark SQL** sur la vue `impressions`) | sorties `summary`, `missing`, `ctr_by_i1_range`… | Fait |
-| Entraîner un modèle ML (3 techniques + tuning), modèle versionné | — | — | Hors périmètre de ce livrable (livrable suivant) |
-| Reprise après arrêt | checkpoint HDFS ; procédure dans le README (§6) | test à exécuter et à documenter | **Non exécuté** |
-| Dépôt : `/ingestion`, `/batch`, `/streaming`, `/infra`, `/docs` | présents (`/dashboard` viendra avec la restitution) | arborescence du dépôt | Fait |
-| `docker-compose.yml`, Dockerfiles, versions fixées, `.env.example` | images à version fixée (Kafka 3.7.0, Hadoop 3.2.1, Spark 3.5.6, Python 3.11, kafka-python 2.0.2) | fichiers `infra/`, `ingestion/` | Fait |
-| Données documentées (provenance, volume, identifiant, horodatage, variables, cible) | README §4 | README | Fait |
-| Rapport, vidéo, vrai dataset Criteo, validation du sujet | — | — | **À faire** |
-
-## 2. Résultats de l'analyse batch (données fictives)
-
-Contrôle d'intégrité de l'archive après ingestion de 80 000 lignes :
-
-| Indicateur | Valeur | Lecture |
+| Exigence | Implémentation / preuve | État |
 |---|---|---|
-| `rows` / `distinct_events` | 80 000 / 80 000 | aucune perte, aucun doublon |
-| `min_event_id` / `max_event_id` | 0 / 79 999 | identifiants continus |
-| Répartition par partition Kafka | 26 764 / 26 690 / 26 546 | les 3 partitions sont équilibrées (clé = `event_id`) |
-| Clics / CTR | 19 993 / 0,2499 | classes déséquilibrées (≈ 25 % de clics) : l'exactitude seule est trompeuse |
-| Valeurs manquantes | ≈ 15 % pour `I1..I13`, ≈ 5 % pour `C1..C26` | à traiter avant l'apprentissage (livrable suivant) |
-| Moyenne des `I*` | ≈ 9,5 pour chaque colonne | cohérent avec la loi exponentielle du générateur fictif |
+| Ingestion Kafka | Producteur Python, topic `ad-impressions`, 3 partitions ; 300 000 messages publiés sans ligne ignorée | Réalisé |
+| Cluster de calcul | 1 master Spark et 2 workers distincts ; les jobs passent par `spark-submit` sur le cluster | Réalisé |
+| Cluster HDFS | 1 NameNode, 2 DataNodes et volumes persistants distincts | Réalisé |
+| Réplication | Facteur 2 ; `fsck` : système HEALTHY, réplication moyenne 2.0, 0 bloc manquant, 0 sous-répliqué | Réalisé |
+| Archivage froid | Structured Streaming lit Kafka et écrit les événements en Parquet dans `/data/impressions`, avec checkpoint HDFS | Réalisé |
+| Analyse historique | Spark DataFrame et Spark SQL calculent les volumes, taux de valeurs manquantes, statistiques numériques et taux de clic | Réalisé |
+| Restitution | Les six tables d’indicateurs batch sont publiées par JDBC et visibles dans PostgreSQL | Validé : 6 tables batch présentes |
+| Reprise après arrêt | Archiveur arrêté ; 500 nouveaux événements publiés pendant l’arrêt, puis repris depuis le checkpoint ; compteurs et fsck revérifiés | Validé |
+| Copie analytique sans doublons | `batch/deduplicate.py` écrit `/data/impressions_dedup` en gardant une occurrence par `event_id`; l'archive brute reste conservée | Validé : 300 500 lignes / IDs distincts |
 
-## 3. Limites connues de cette couche
+## Résultats de l’exécution
 
-- Un micro-lot toutes les 30 s produit de petits fichiers Parquet (compactage possible).
-- Un seul NameNode, sans haute disponibilité : acceptable pour un cluster simulé.
-- Permissions HDFS désactivées (`dfs.permissions.enabled=false`) pour simplifier : à ne pas reproduire en production.
-- Cluster de développement limité en mémoire : l'archivage permanent n'utilise qu'1 cœur sur 4 pour laisser de la place aux autres jobs.
+Après la reprise, HDFS contient **301 500 lignes physiques et 300 500 événements distincts**, IDs 0 à 300 499. Le total compte 75 451 clics (CTR physique = **25,025 %**). Les 1 000 répétitions préexistantes restent visibles dans `rows` versus `distinct_events`; les 500 nouveaux IDs ont été archivés une seule fois. Dédupliqué par `event_id`, l'ensemble contient 75 224 clics sur 300 500 événements (CTR = **25,033 %**). Répartition Kafka finale : partition 0 = 100 339, partition 1 = 100 716, partition 2 = 100 445.
+
+Le brut reste dans `/data/impressions`. Le job `batch/deduplicate.py` a créé `/data/impressions_dedup`, avec une ligne par `event_id`. Les indicateurs ont été recalculés sur cette copie et publiés dans PostgreSQL. `batch/indicators.py` lit cette copie par défaut ; il faut la reconstruire après chaque nouvelle ingestion avant de rafraîchir les indicateurs.
+
+Résultat analytique dédupliqué : **300 500 lignes, 300 500 IDs distincts, 75 224 clics**, CTR = **25,033 %**. Répartition par partition dans cette copie : 100 013, 100 386 et 100 101. Le résumé physique brut reste à 301 500 lignes / 300 500 IDs / 75 451 clics ; les deux nombres décrivent deux chemins différents.
+
+Le contrôle HDFS final sur `/` a validé **126 blocs** et 53 881 668 octets, sans bloc corrompu, manquant ou sous-répliqué. État `HEALTHY`, 2 DataNodes, réplication par défaut 2 et réplication moyenne 2.0.
+
+Quelques constats qualité calculés par Spark : valeurs manquantes de 42,95 % pour I1, 76,79 % pour I12 et 77,81 % pour C22. Les résultats complets sont dans la sortie conservée de `batch/indicators.py` et les tables HDFS sous `/indicators`.
+
+## Restitution PostgreSQL
+
+Les tables `batch_summary`, `batch_by_partition`, `batch_missing`, `batch_numeric_stats`, `batch_ctr_by_c1` et `batch_ctr_by_i1_range` sont écrites depuis Spark via JDBC. L’image Spark contient le driver PostgreSQL. Les six tables ont été publiées ; le dernier `batch_summary` reflète la copie dédupliquée : 300 500 lignes, 300 500 événements distincts et 75 224 clics.
+
+## Provenance et limites à documenter
+
+Le sujet métier a été validé par l’enseignante. Le producteur lit `data/sample.tsv` ; il reste à indiquer la provenance exacte et les conditions d’utilisation de cette copie. Les résultats ne doivent être qualifiés de résultats métier que si le fichier provient bien du dataset validé.
+

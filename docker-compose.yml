@@ -4,7 +4,7 @@
 #               + job Structured Streaming Kafka -> HDFS (Parquet)
 #   ML        : entraînement batch (service spark-job, profil "tools")
 #   Streaming : inférence Kafka -> modèle -> prédictions dans HDFS (service predictor, profil "inference")
-# La couche de restitution (base de données, tableau de bord) sera ajoutée dans la suite du projet.
+# Restitution : PostgreSQL reçoit les indicateurs batch et les prédictions contrôlées.
 name: adclick
 
 # Image Spark commune au master, aux workers et aux jobs (construite depuis infra/spark)
@@ -57,6 +57,24 @@ services:
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
         --topic ${KAFKA_TOPIC:-ad-impressions} --partitions ${KAFKA_PARTITIONS:-3} --replication-factor 1
         && /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic ${KAFKA_TOPIC:-ad-impressions}
+
+  # --------------------------------------------------------- Restitution : PostgreSQL
+  postgres:
+    image: postgres:16.6-alpine
+    container_name: adclick-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-adclick}
+      POSTGRES_USER: ${POSTGRES_USER:-adclick}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-adclick_local_only}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
 
   # Services « outils » : lancés à la demande avec "docker compose run --rm ..."
   producer:
@@ -169,7 +187,7 @@ services:
               "--webui-port", "8081", "spark://spark-master:7077"]
     environment:
       SPARK_WORKER_CORES: 2
-      SPARK_WORKER_MEMORY: 1g
+      SPARK_WORKER_MEMORY: 2g
     ports:
       - "8081:8081"
     depends_on:
@@ -183,7 +201,7 @@ services:
               "--webui-port", "8081", "spark://spark-master:7077"]
     environment:
       SPARK_WORKER_CORES: 2
-      SPARK_WORKER_MEMORY: 1g
+      SPARK_WORKER_MEMORY: 2g
     ports:
       - "8082:8081"
     depends_on:
@@ -256,6 +274,9 @@ services:
     entrypoint: ["/opt/submit.sh"]
     environment:
       HDFS_URL: hdfs://namenode:9000
+      POSTGRES_JDBC_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-adclick}
+      POSTGRES_USER: ${POSTGRES_USER:-adclick}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-adclick_local_only}
     volumes:
       - ./batch:/app/batch:ro
       - ./streaming:/app/streaming:ro
@@ -268,9 +289,31 @@ services:
         condition: service_started
       spark-worker-2:
         condition: service_started
+      postgres:
+        condition: service_healthy
+
+  # Tableau de bord de restitution, démarrage optionnel avec --profile dashboard
+  dashboard:
+    build: ./dashboard
+    image: adclick-dashboard:local
+    container_name: adclick-dashboard
+    profiles: ["dashboard"]
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-adclick}
+      POSTGRES_USER: ${POSTGRES_USER:-adclick}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-adclick_local_only}
+    ports:
+      - "8501:8501"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   kafka-data:
   namenode-data:
   datanode1-data:
   datanode2-data:
+  postgres-data:
