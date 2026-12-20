@@ -11,6 +11,7 @@ import argparse
 import os
 
 from pyspark.sql import SparkSession
+from postgres import save_to_postgres
 
 SUMMARY_SQL = """
 SELECT COUNT(*)                         AS predictions,
@@ -46,7 +47,9 @@ def main():
 
     spark = SparkSession.builder.appName("adclick-check-predictions").getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
-    spark.read.parquet(args.input).createOrReplaceTempView("predictions")
+    predictions = spark.read.parquet(args.input)
+    save_to_postgres(predictions, "predictions")
+    predictions.createOrReplaceTempView("predictions")
 
     for title, sql in (("summary", SUMMARY_SQL), ("confusion (label réel, prédiction)", CONFUSION_SQL),
                        ("latency (secondes, message Kafka -> prédiction)", LATENCY_SQL)):
