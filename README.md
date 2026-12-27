@@ -402,10 +402,12 @@ docker-compose.yml   .env.example   .gitattributes   README.md
 - Les indicateurs et le snapshot de prédictions sont publiés dans PostgreSQL depuis les jobs batch ; le dashboard bonus Streamlit se lance avec `docker compose --profile dashboard up -d --build dashboard`.
 - Le job `predictor` charge le modèle au démarrage : pour utiliser une nouvelle version, le redémarrer (`docker compose restart predictor`).
 - Contrôles PostgreSQL et reprise de l’archiveur exécutés ; les indicateurs finaux lisent la copie dédupliquée (300 500 lignes/IDs, 75 224 clics). `hdfs fsck /` confirme un état HEALTHY, 126 blocs et réplication moyenne 2.0. Après nouvelle ingestion, régénérer `/data/impressions_dedup` avant les indicateurs.
-- Avant la remise : citer la provenance et les conditions d’utilisation de `data/sample.tsv`, confirmer avec l’enseignante comment présenter le binôme de deux étudiantes alors que la fiche prévoit quatre membres, et enregistrer la vidéo de 10 minutes. Le dashboard est un bonus.
+- Avant la remise : citer la provenance et les conditions d’utilisation de `data/sample.tsv`, et enregistrer la vidéo de 10 minutes. Le dashboard est un bonus.
 
 ## 10. Contributions
 
-- Hajar AITLAKSSIR — orchestration Docker, cluster et intégration du pipeline (répartition proposée, à confirmer en équipe).
-- Souhaila EL MOUJIBI — données, ingestion, analyse batch et documentation (répartition proposée, à confirmer en équipe).
-- Le groupe est composé de deux étudiantes ; la fiche de projet mentionne quatre étudiants. Faire confirmer à l'enseignante la présentation de ce binôme dans le rapport.
+Le groupe est composé de deux étudiantes.
+
+- **Hajar AITLAKSSIR** — orchestration Docker Compose et intégration de l'infrastructure ; mise en service et diagnostic de HDFS, Spark et Kafka ; intégration du modèle, de l'inférence, de PostgreSQL et du tableau de bord ; tests de reprise et contrôles HDFS ; intégration au dépôt de l'équipe par pull request.
+- **Souhaila EL MOUJIBI** — préparation et documentation de l'échantillon ; producteur Kafka ; archivage, indicateurs Spark SQL, entraînement et inférence ; déduplication et contrôles associés ; synthèse des résultats.
+- **Travail commun** — validation des métriques, test de reprise, vérification de HDFS, README, rapport et préparation de la démonstration.
